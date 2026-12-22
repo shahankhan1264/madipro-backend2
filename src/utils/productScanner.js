@@ -73,32 +73,52 @@ const askGroq = async (base64, media_type) => {
   let lastErr;
   for (const model of [...new Set(GROQ_MODELS)]) {
     try {
-      const data = await withTimeout("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${groqKey()}` },
-        body: JSON.stringify({
-          model,
-          max_tokens: 1500,
-          temperature: 0.2,
-          messages: [
-            { role: "system", content: SYSTEM },
-            {
-              role: "user",
-              content: [
-                { type: "text", text: "Identify this product." },
-                { type: "image_url", image_url: { url: `data:${media_type};base64,${base64}` } },
-              ],
-            },
-          ],
-        }),
-      });
-      return data.choices?.[0]?.message?.content || "";
+      return await askGroqModel(model, base64, media_type);
     } catch (err) {
       lastErr = err;
       if (err.status !== 404 && err.status !== 400) break; // only a missing / wrong model is worth another try
     }
   }
   throw lastErr;
+};
+
+// Groq's free plan allows only ~1000 OUTPUT tokens per minute for some models, and counts max_tokens against it,
+// so keep max_tokens small. reasoning_effort "none" stops "thinking" models from burning those tokens;
+// if a model does not know that setting (400) we send the request again without it.
+const askGroqModel = async (model, base64, media_type) => {
+  const build = (extra) =>
+    JSON.stringify({
+      model,
+      max_tokens: 700,
+      temperature: 0.2,
+      ...extra,
+      messages: [
+        { role: "system", content: SYSTEM },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Identify this product." },
+            { type: "image_url", image_url: { url: `data:${media_type};base64,${base64}` } },
+          ],
+        },
+      ],
+    });
+  const call = (extra) =>
+    withTimeout("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${groqKey()}` },
+      body: build(extra),
+    });
+
+  let data;
+  try {
+    data = await call({ reasoning_effort: "none" });
+  } catch (err) {
+    if (err.status !== 400) throw err;
+    data = await call({});
+  }
+  // some reasoning models put their thinking in <think>...</think>: drop it before reading the JSON
+  return String(data.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "");
 };
 
 // Google Gemini (free tier available)
