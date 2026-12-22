@@ -2,7 +2,8 @@ const fs = require("fs");
 
 // Looks at a product photo (gallery upload or camera shot) with an AI vision model and returns what the
 // product is, what it is used for and why.
-// Two providers (set ONE key in .env; Gemini wins if both are set):
+// Providers (set ONE key in .env; first one found wins, in this order):
+//   GROQ_API_KEY      - Groq, very fast, FREE tier, no card (key from console.groq.com/keys)
 //   GEMINI_API_KEY    - Google Gemini, has a FREE tier (key from aistudio.google.com/apikey)
 //   ANTHROPIC_API_KEY - Claude (paid)
 // Uses plain fetch (Node 18+), so no extra npm package is needed.
@@ -13,7 +14,8 @@ const TIMEOUT_MS = 45000;
 
 const realKey = (k) => Boolean(k && !k.startsWith("your_"));
 const geminiKey = () => (realKey(process.env.GEMINI_API_KEY) ? process.env.GEMINI_API_KEY : null);
-const aiConfigured = () => Boolean(geminiKey() || realKey(process.env.ANTHROPIC_API_KEY));
+const groqKey = () => (realKey(process.env.GROQ_API_KEY) ? process.env.GROQ_API_KEY : null);
+const aiConfigured = () => Boolean(groqKey() || geminiKey() || realKey(process.env.ANTHROPIC_API_KEY));
 
 const SYSTEM = `You identify products from photos for a pharmacy / health-products website.
 The photo may show a medicine strip or box, a bottle, a device, a skin-care item, a baby-care item, etc.
@@ -60,6 +62,43 @@ const withTimeout = async (url, options) => {
   } finally {
     clearTimeout(timer);
   }
+};
+
+// Groq (free tier, OpenAI-compatible API). Groq changes its vision model list often, so set GROQ_MODEL to a
+// model that shows "Vision" at https://console.groq.com/docs/vision . If a model is missing (404 / 400) the
+// next one in the list is tried.
+const GROQ_MODELS = [process.env.GROQ_MODEL, "qwen/qwen3.8-27b", "qwen/qwen3.6-27b", "meta-models/muse-spark-open"].filter(Boolean);
+
+const askGroq = async (base64, media_type) => {
+  let lastErr;
+  for (const model of [...new Set(GROQ_MODELS)]) {
+    try {
+      const data = await withTimeout("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${groqKey()}` },
+        body: JSON.stringify({
+          model,
+          max_tokens: 1500,
+          temperature: 0.2,
+          messages: [
+            { role: "system", content: SYSTEM },
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "Identify this product." },
+                { type: "image_url", image_url: { url: `data:${media_type};base64,${base64}` } },
+              ],
+            },
+          ],
+        }),
+      });
+      return data.choices?.[0]?.message?.content || "";
+    } catch (err) {
+      lastErr = err;
+      if (err.status !== 404 && err.status !== 400) break; // only a missing / wrong model is worth another try
+    }
+  }
+  throw lastErr;
 };
 
 // Google Gemini (free tier available)
@@ -116,9 +155,12 @@ const scanProduct = async (file) => {
     const buffer = fs.readFileSync(file.path);
     const media_type = file.mimetype === "image/jpg" ? "image/jpeg" : file.mimetype;
 
-    const text = geminiKey()
-      ? await askGemini(buffer.toString("base64"), media_type)
-      : await askClaude(buffer.toString("base64"), media_type);
+    const b64 = buffer.toString("base64");
+    const text = groqKey()
+      ? await askGroq(b64, media_type)
+      : geminiKey()
+        ? await askGemini(b64, media_type)
+        : await askClaude(b64, media_type);
     const p = parseJson(text);
 
     return {
@@ -148,7 +190,7 @@ const scanProduct = async (file) => {
     console.error("Product scan failed:", err.message);
     const hint =
       err.status === 429 ? "The free AI limit was reached. Please wait a minute and try again."
-      : err.status === 400 || err.status === 401 || err.status === 403 ? "The AI key was rejected. Please check the key in the backend .env."
+      : err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404 ? "The AI key was rejected. Please check the key in the backend .env."
       : err.name === "AbortError" ? "The AI took too long. Please try again."
       : "Could not scan the image. Please try again with a clearer photo.";
     return { ok: false, error: hint };
