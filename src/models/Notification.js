@@ -15,6 +15,7 @@ const notificationSchema = new mongoose.Schema(
 
 // newest first, per user
 notificationSchema.index({ user: 1, createdAt: -1 });
+notificationSchema.index({ user: 1, isRead: 1 }); // the unread counter
 // old notifications delete themselves after 60 days
 notificationSchema.index({ createdAt: 1 }, { expireAfterSeconds: 60 * 24 * 60 * 60 });
 

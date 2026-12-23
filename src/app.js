@@ -64,6 +64,9 @@ app.get("/health", async (req, res) => {
   res.status(ok ? 200 : 503).json({ success: ok, mongo, mysql });
 });
 
+// 4b) Navbar live counts: has its own per-user limit, so it sits BEFORE the general limiter
+app.use("/api/live", require("./api/live/live.routes"));
+
 // 5) Rate limit every /api request (stricter limits sit on login, register and email routes)
 app.use("/api", apiLimiter);
 

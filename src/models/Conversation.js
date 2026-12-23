@@ -21,4 +21,6 @@ const conversationSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+conversationSchema.index({ "unread.user": 1 }); // the unread-messages counter
+
 module.exports = mongoose.model("Conversation", conversationSchema);
