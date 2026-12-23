@@ -84,6 +84,13 @@ const resolvePartner = async (me, { productId, orderId, sellerId, userId, toAdmi
 const pairKey = (a, b, topic) => [sid(a), sid(b)].sort().join("_") + ":" + topic;
 const otherOf = (conv, meId) => conv.participants.find((p) => sid(p) !== meId);
 const unreadOf = (conv, userId) => conv.unread.find((u) => sid(u.user) === userId)?.count || 0;
+// when this person last used "Delete chat" (null = never)
+const clearedOf = (conv, userId) => (conv.clearedAt || []).find((c) => sid(c.user) === userId)?.at || null;
+// a chat that was deleted by me and has had no new message since is hidden from my list
+const hiddenFor = (conv, userId) => {
+  const at = clearedOf(conv, userId);
+  return !!at && new Date(conv.lastMessageAt) <= new Date(at);
+};
 
 const shape = (conv, meId) => {
   const other = otherOf(conv, meId);
@@ -136,7 +143,13 @@ const deliver = async (conv, me, text) => {
   return msg;
 };
 
-const publicMsg = (m) => ({ _id: m._id, sender: sid(m.sender), text: m.text, createdAt: m.createdAt });
+const publicMsg = (m) => ({
+  _id: m._id,
+  sender: sid(m.sender),
+  text: m.deleted ? "" : m.text,
+  deleted: !!m.deleted,
+  createdAt: m.createdAt,
+});
 
 // @route POST /api/messages/start   body: { text, productId | orderId [+ sellerId] | userId (admin) }
 const startConversation = async (req, res, next) => {
@@ -186,7 +199,7 @@ const listConversations = async (req, res, next) => {
       .limit(100)
       .populate("participants", "name storeName role avatar isBanned")
       .populate("product", "name image");
-    res.json({ success: true, conversations: convs.map((c) => shape(c, meId)) });
+    res.json({ success: true, conversations: convs.filter((c) => !hiddenFor(c, meId)).map((c) => shape(c, meId)) });
   } catch (error) {
     next(error);
   }
@@ -224,7 +237,11 @@ const getConversation = async (req, res, next) => {
     if (!conv) return;
     const meId = sid(req.user);
 
-    const messages = await Message.find({ conversation: conv._id }).sort({ createdAt: -1 }).limit(PAGE);
+    // after "Delete chat" only newer messages are shown
+    const cleared = clearedOf(conv, meId);
+    const filter = { conversation: conv._id };
+    if (cleared) filter.createdAt = { $gt: cleared };
+    const messages = await Message.find(filter).sort({ createdAt: -1 }).limit(PAGE);
     messages.reverse();
 
     if (unreadOf(conv, meId) > 0) {
@@ -257,4 +274,82 @@ const sendMessage = async (req, res, next) => {
   }
 };
 
-module.exports = { startConversation, listConversations, unreadCount, getConversation, sendMessage };
+// @route DELETE /api/messages/conversations/:id/messages/:messageId
+// Deletes one of MY messages for everyone. The bubble stays as "This message was deleted".
+const deleteMessage = async (req, res, next) => {
+  try {
+    const conv = await loadMine(req, res);
+    if (!conv) return;
+    if (!mongoose.isValidObjectId(req.params.messageId)) return fail(res, 404, "Message not found");
+    const meId = sid(req.user);
+
+    const msg = await Message.findOne({ _id: req.params.messageId, conversation: conv._id });
+    if (!msg) return fail(res, 404, "Message not found");
+    if (sid(msg.sender) !== meId) return fail(res, 403, "You can only delete your own messages");
+    if (msg.deleted) return res.json({ success: true, message: publicMsg(msg) });
+
+    // is this message still unread by the other person? (unread ones are always their newest from me)
+    const other = otherOf(conv, meId);
+    const otherId = other ? sid(other) : null;
+    const otherUnread = otherId ? unreadOf(conv, otherId) : 0;
+    let wasUnread = false;
+    if (otherUnread > 0) {
+      const newest = await Message.find({ conversation: conv._id, sender: req.user._id, deleted: { $ne: true } })
+        .sort({ createdAt: -1 })
+        .limit(otherUnread)
+        .select("_id");
+      wasUnread = newest.some((m) => sid(m) === sid(msg));
+    }
+
+    // updateOne (not save): the text is wiped, and the "text is required" rule only applies to new messages
+    await Message.updateOne({ _id: msg._id }, { $set: { deleted: true, text: "" } });
+
+    if (wasUnread) {
+      await Conversation.updateOne(
+        { _id: conv._id, unread: { $elemMatch: { user: other._id || otherId, count: { $gt: 0 } } } },
+        { $inc: { "unread.$.count": -1 } }
+      );
+    }
+    // if it was the last message, the chat list should not keep showing its text
+    if (new Date(conv.lastMessageAt).getTime() === new Date(msg.createdAt).getTime()) {
+      await Conversation.updateOne({ _id: conv._id }, { $set: { lastMessage: "This message was deleted" } });
+    }
+
+    res.json({ success: true, message: { ...publicMsg(msg), text: "", deleted: true } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @route DELETE /api/messages/conversations/:id
+// "Delete chat for me": it disappears from MY list and everything old is hidden from me. The other person
+// keeps their copy. A new message brings the chat back, showing only the new messages.
+// When both people have deleted it, it is removed from the database for good.
+const deleteConversation = async (req, res, next) => {
+  try {
+    const conv = await loadMine(req, res);
+    if (!conv) return;
+    const meId = sid(req.user);
+    const now = new Date();
+
+    const updated = await Conversation.updateOne({ _id: conv._id, "clearedAt.user": req.user._id }, { $set: { "clearedAt.$.at": now } });
+    if (!updated.modifiedCount) {
+      await Conversation.updateOne({ _id: conv._id }, { $push: { clearedAt: { user: req.user._id, at: now } } });
+    }
+    await Conversation.updateOne({ _id: conv._id, "unread.user": req.user._id }, { $set: { "unread.$.count": 0 } });
+
+    // both sides have deleted it and nothing newer exists: nobody can see it any more, so remove it
+    const other = otherOf(conv, meId);
+    const otherCleared = other ? clearedOf(conv, sid(other)) : now; // a deleted account counts as "deleted"
+    if (otherCleared && new Date(conv.lastMessageAt) <= new Date(otherCleared)) {
+      await Message.deleteMany({ conversation: conv._id });
+      await Conversation.deleteOne({ _id: conv._id });
+    }
+
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports = { startConversation, listConversations, unreadCount, getConversation, sendMessage, deleteMessage, deleteConversation };

@@ -17,6 +17,8 @@ const conversationSchema = new mongoose.Schema(
     lastSender: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     lastMessageAt: { type: Date, default: Date.now, index: true },
     unread: [{ _id: false, user: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, count: { type: Number, default: 0 } }],
+    // "delete chat for me": that person no longer sees anything older than this time (the other person keeps all)
+    clearedAt: [{ _id: false, user: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, at: { type: Date, required: true } }],
   },
   { timestamps: true }
 );
