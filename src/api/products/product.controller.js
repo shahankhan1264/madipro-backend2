@@ -24,11 +24,22 @@ const buildProductData = async (req) => {
   return data;
 };
 
-// @route GET /api/products?search=&category=&seller=&page=&limit=   (public)
+// @route GET /api/products?search=&category=&seller=&minPrice=&maxPrice=&minRating=&inStock=&sort=&page=&limit=   (public)
 const getProducts = async (req, res, next) => {
   try {
-    const { search, category, seller, page, limit } = req.query;
-    const result = await productService.getAllProducts({ search, category, seller, page, limit });
+    const { search, category, seller, minPrice, maxPrice, minRating, inStock, sort, page, limit } = req.query;
+    const result = await productService.getAllProducts({
+      search,
+      category,
+      seller,
+      minPrice,
+      maxPrice,
+      minRating,
+      inStock,
+      sort,
+      page,
+      limit,
+    });
     res.status(200).json({ success: true, ...result });
   } catch (error) {
     next(error);
