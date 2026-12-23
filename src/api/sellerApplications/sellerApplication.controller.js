@@ -160,13 +160,13 @@ const review = async (req, res, next) => {
     if (user) {
       await notify(user._id, {
         type: "seller_application",
-        title: status === "approved" ? "You are now a seller! 🎉" : "Seller application rejected",
-        message: status === "approved" ? "Log in again to open your seller dashboard." : remark,
+        title: status === "approved" ? "Your store is approved 🎉" : "Your seller application needs changes",
+        message: status === "approved" ? `${application.storeName} is now live as a seller. Log in again to open your dashboard and add products.` : `${remark} You can fix this and apply again.`,
         link: status === "approved" ? "/seller" : "/become-seller",
       });
       sendEmail({
         to: user.email,
-        subject: status === "approved" ? "Your Madipro seller application is approved" : "Your Madipro seller application",
+        subject: status === "approved" ? "Your Madipro seller application is approved" : "Action needed on your Madipro seller application",
         text:
           status === "approved"
             ? `Hi ${user.name},\n\nGood news! Your application for "${application.storeName}" is approved. Log in again and open your seller dashboard to add products.`

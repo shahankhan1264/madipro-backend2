@@ -34,7 +34,12 @@ const uploadPrivate = async (file, folder = "madipro") => {
 
   if (cloudinaryConfigured()) {
     const cloudinary = require("../config/cloudinary");
-    const result = await cloudinary.uploader.upload(file.path, { folder, resource_type: "auto", type: "authenticated" });
+    const result = await cloudinary.uploader.upload(file.path, {
+      folder,
+      // PDFs go up as "raw" files: Cloudinary blocks PDF delivery of "image" files by default (401 deny or ACL failure)
+      resource_type: file.mimetype === "application/pdf" ? "raw" : "image",
+      type: "authenticated",
+    });
     fs.unlink(file.path, () => {});
     return {
       url: result.secure_url,
