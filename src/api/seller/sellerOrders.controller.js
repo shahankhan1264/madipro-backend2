@@ -13,8 +13,9 @@ const getSellerOrders = async (req, res, next) => {
     const where = ["o.status <> 'pending'", "oi.seller_id = ?"];
     const args = [sellerId];
     if (["paid", "shipped", "delivered", "cancelled"].includes(status)) {
-      where.push("o.status = ?");
-      args.push(status);
+      // the "To ship" tab also shows Cash on Delivery orders
+      where.push("(o.status = ? OR (? = 'paid' AND o.status = 'placed'))");
+      args.push(status, status);
     }
     const clause = `WHERE ${where.join(" AND ")}`;
 
@@ -23,7 +24,7 @@ const getSellerOrders = async (req, res, next) => {
       args
     );
     const [orders] = await pool.query(
-      `SELECT DISTINCT o.id, o.status, o.total, o.ship_name, o.ship_phone, o.ship_address, o.created_at
+      `SELECT DISTINCT o.id, o.status, o.total, o.payment_method, o.ship_name, o.ship_phone, o.ship_address, o.created_at
        FROM orders o JOIN order_items oi ON oi.order_id = o.id ${clause}
        ORDER BY o.created_at DESC LIMIT ? OFFSET ?`,
       [...args, limit, (page - 1) * limit]

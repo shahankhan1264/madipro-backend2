@@ -123,7 +123,7 @@ const getOrders = async (req, res, next) => {
 
     const where = [];
     const args = [];
-    if (["pending", "paid", "shipped", "delivered", "cancelled"].includes(status)) {
+    if (["pending", "placed", "paid", "shipped", "delivered", "cancelled"].includes(status)) {
       where.push("status = ?");
       args.push(status);
     }

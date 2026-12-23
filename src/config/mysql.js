@@ -75,6 +75,14 @@ const initMySQL = async () => {
     await pool.query(`ALTER TABLE payments ADD COLUMN refund_id VARCHAR(64) NULL`);
     await pool.query(`ALTER TABLE payments ADD COLUMN refunded_at TIMESTAMP NULL`);
   }
+  // Cash on Delivery: "placed" = COD order waiting to be shipped
+  await pool.query(`ALTER TABLE orders MODIFY status ENUM('pending','paid','shipped','delivered','cancelled','placed') NOT NULL DEFAULT 'pending'`);
+  const [methodCol] = await pool.query(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'orders' AND COLUMN_NAME = 'payment_method'`
+  );
+  if (!methodCol.length) {
+    await pool.query(`ALTER TABLE orders ADD COLUMN payment_method ENUM('online','cod') NOT NULL DEFAULT 'online'`);
+  }
   console.log("MySQL ready");
 };
 

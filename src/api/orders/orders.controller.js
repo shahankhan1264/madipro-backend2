@@ -62,6 +62,55 @@ const createOrder = async (req, res, next) => {
     }
     total = Math.round(total * 100) / 100;
 
+    if (req.body.paymentMethod === "cod") {
+      // no payment step, so the stock is reserved right now ("stock >= qty": two buyers can't take the last item)
+      const taken = [];
+      let orderId;
+      try {
+        for (const { product, qty } of lines) {
+          const r = await Product.updateOne({ _id: product._id, stock: { $gte: qty } }, { $inc: { stock: -qty } });
+          if (r.modifiedCount !== 1) {
+            const err = new Error(`${product.name} just went out of stock`);
+            err.soldOut = true;
+            throw err;
+          }
+          taken.push({ product, qty });
+        }
+
+        await conn.beginTransaction();
+        const [result] = await conn.query(
+          `INSERT INTO orders (user_id, total, status, payment_method, ship_name, ship_phone, ship_address)
+           VALUES (?, ?, 'placed', 'cod', ?, ?, ?)`,
+          [String(req.user._id), total, name, phone, address]
+        );
+        orderId = result.insertId;
+        for (const { product, qty } of lines) {
+          await conn.query(
+            `INSERT INTO order_items (order_id, product_id, seller_id, name, price, qty) VALUES (?, ?, ?, ?, ?, ?)`,
+            [orderId, String(product._id), String(product.seller?._id || ""), product.name, product.price, qty]
+          );
+        }
+        await conn.commit();
+      } catch (err) {
+        await conn.rollback().catch(() => {});
+        for (const { product, qty } of taken) await Product.updateOne({ _id: product._id }, { $inc: { stock: qty } });
+        if (err.soldOut) return res.status(409).json({ success: false, message: err.message });
+        throw err;
+      }
+
+      // tell the sellers (notify never throws)
+      for (const { product, qty } of lines) {
+        if (!product.seller) continue;
+        await notify(product.seller._id, {
+          type: "order",
+          title: "New Cash on Delivery order",
+          message: `${product.name} x ${qty}`,
+          link: "/seller/orders",
+        });
+      }
+      return res.status(201).json({ success: true, orderId, paymentMethod: "cod" });
+    }
+
     // 1) create the order at Razorpay (amount is in paise)
     const rzp = await razorpay.orders.create({
       amount: Math.round(total * 100),
@@ -179,7 +228,7 @@ const getMyOrders = async (req, res, next) => {
 
 
 // allowed status changes (cancel + refund is added in a later step)
-const NEXT_STATUS = { paid: ["shipped"], shipped: ["delivered"] };
+const NEXT_STATUS = { paid: ["shipped"], placed: ["shipped"], shipped: ["delivered"] };
 
 // @route PATCH /api/orders/:id/status   body: { status: "shipped" | "delivered" }   (seller or admin)
 // Admin can update any order. A seller can only update an order whose items ALL belong to that seller.
@@ -211,7 +260,12 @@ const updateOrderStatus = async (req, res, next) => {
     }
 
     // "AND status = ?" makes sure two people cannot update the same order at the same moment
-    const [upd] = await pool.query(`UPDATE orders SET status = ? WHERE id = ? AND status = ?`, [status, id, order.status]);
+    const [upd] = await pool.query(
+      // a delivered COD order means the cash has been collected
+      `UPDATE orders SET status = ?, payment_status = IF(payment_method = 'cod' AND ? = 'delivered', 'paid', payment_status)
+       WHERE id = ? AND status = ?`,
+      [status, status, id, order.status]
+    );
     if (upd.affectedRows !== 1) {
       return res.status(409).json({ success: false, message: "Order was just updated by someone else. Refresh and try again." });
     }
@@ -264,7 +318,7 @@ const cancelOrder = async (req, res, next) => {
     if (!order || (!isAdmin && order.user_id !== String(req.user._id))) {
       return res.status(404).json({ success: false, message: "Order not found" });
     }
-    if (!["pending", "paid"].includes(order.status)) {
+    if (!["pending", "paid", "placed"].includes(order.status)) {
       return res.status(400).json({
         success: false,
         message: order.status === "cancelled" ? "Order is already cancelled" : `A ${order.status} order cannot be cancelled`,
@@ -310,8 +364,8 @@ const cancelOrder = async (req, res, next) => {
 
     const [items] = await pool.query(`SELECT product_id, seller_id, name, qty FROM order_items WHERE order_id = ?`, [id]);
 
-    // paid orders had their stock reduced - give it back
-    if (wasPaid) {
+    // paid and COD orders had their stock reduced - give it back
+    if (wasPaid || order.status === "placed") {
       for (const it of items) {
         await Product.updateOne({ _id: it.product_id }, { $inc: { stock: it.qty } });
       }
@@ -331,7 +385,7 @@ const cancelOrder = async (req, res, next) => {
       await notify(order.user_id, {
         type: "order",
         title: `Order #${id} cancelled`,
-        message: wasPaid ? "Your payment will be refunded in 5-7 working days." : "Your unpaid order was cancelled.",
+        message: wasPaid ? "Your payment will be refunded in 5-7 working days." : "Your order was cancelled. You have not been charged.",
         link: "/orders",
       });
     }
