@@ -1,4 +1,12 @@
 const Category = require("../../models/Category");
+const Product = require("../../models/Product");
+
+// "Vitamins & Supplements" -> "vitamins-supplements" (Hindi etc. letters are kept)
+const toSlug = (name) =>
+  name
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "");
 
 // @desc    Get all categories
 // @route   GET /api/categories
@@ -32,7 +40,15 @@ const getCategory = async (req, res, next) => {
 // @access  Private/Admin
 const createCategory = async (req, res, next) => {
   try {
-    const category = await Category.create(req.body);
+    const name = String(req.body.name || "").trim();
+    const slug = toSlug(name);
+    if (!slug) {
+      return res.status(400).json({ success: false, message: "Category name is required" });
+    }
+    if (await Category.exists({ slug })) {
+      return res.status(400).json({ success: false, message: "This category already exists" });
+    }
+    const category = await Category.create({ name, slug, description: req.body.description });
     res.status(201).json({ success: true, category });
   } catch (error) {
     next(error);
@@ -62,6 +78,13 @@ const updateCategory = async (req, res, next) => {
 // @access  Private/Admin
 const deleteCategory = async (req, res, next) => {
   try {
+    const used = await Product.countDocuments({ category: req.params.id });
+    if (used) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot delete: ${used} product(s) are in this category`,
+      });
+    }
     const category = await Category.findByIdAndDelete(req.params.id);
     if (!category) {
       return res.status(404).json({ success: false, message: "Category not found" });
