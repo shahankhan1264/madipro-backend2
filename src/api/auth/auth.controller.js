@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const User = require("../../models/User");
+const { toPoint } = require("../../utils/nearby");
 const generateToken = require("../../utils/generateToken");
 const { hashPassword, comparePassword } = require("../../utils/hashPassword");
 const uploadImage = require("../../utils/uploadImage");
@@ -16,6 +17,7 @@ const publicUser = (user) => ({
   phone: user.phone,
   address: user.address,
   storeName: user.storeName,
+  storeLocation: user.storeLocation,
   bio: user.bio,
   avatar: user.avatar,
   isBanned: user.isBanned,
@@ -336,6 +338,19 @@ const updateProfile = async (req, res, next) => {
     if (phone !== undefined) user.phone = phone;
     if (bio !== undefined) user.bio = bio;
     if (user.role === "seller" && storeName !== undefined) user.storeName = storeName;
+
+    const { storeLat, storeLng } = req.body;
+    if (user.role === "seller" && storeLat !== undefined && storeLng !== undefined) {
+      if (!String(storeLat).trim() && !String(storeLng).trim()) {
+        user.storeLocation = undefined; // both boxes emptied: remove the location
+      } else {
+        const point = toPoint(storeLat, storeLng);
+        if (!point) {
+          return res.status(400).json({ success: false, message: "Please enter a valid latitude and longitude" });
+        }
+        user.storeLocation = point;
+      }
+    }
 
     if ([street, city, state, pincode].some((v) => v !== undefined)) {
       user.address = {

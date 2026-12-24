@@ -43,6 +43,10 @@ const userSchema = new mongoose.Schema(
     },
     // Seller-only fields
     storeName: { type: String, trim: true },
+    storeLocation: {
+      lat: { type: Number, min: -90, max: 90 },
+      lng: { type: Number, min: -180, max: 180 },
+    },
     bio: { type: String, trim: true, maxlength: 500 },
     avatar: { type: String, default: "" },
     // Admin can ban any buyer/seller. Banned accounts cannot log in or use the API.

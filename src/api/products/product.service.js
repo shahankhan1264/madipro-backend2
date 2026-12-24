@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const Product = require("../../models/Product");
 const User = require("../../models/User");
+const { toPoint, distanceKm, sameKey } = require("../../utils/nearby");
 
 // Products from banned sellers are hidden from the public store
 const getBannedSellerIds = () => User.find({ role: "seller", isBanned: true }).distinct("_id");
@@ -25,6 +26,71 @@ const SORTS = {
   nameAZ: { name: 1 },
 };
 
+// { sellerId: km from the buyer } for every store that has saved its location
+const storeDistances = async (buyer) => {
+  const sellers = await User.find({ role: "seller", isBanned: { $ne: true }, "storeLocation.lat": { $ne: null } })
+    .select("storeLocation");
+  return new Map(sellers.map((s) => [String(s._id), distanceKm(buyer, s.storeLocation)]));
+};
+
+// one page of products, nearest store first (stores without a location come last)
+const findNearestFirst = async (query, km, skip, perPage) => {
+  const sellers = await User.find({ _id: { $in: [...km.keys()] } }).select("_id");
+  const ordered = sellers.map((s) => s._id).sort((a, b) => km.get(String(a)) - km.get(String(b)));
+
+  // aggregate() does not convert string ids by itself, find().cast() does
+  const match = Product.find(query).cast();
+  const rows = await Product.aggregate([
+    { $match: match },
+    { $addFields: { nearRank: { $indexOfArray: [ordered, "$seller"] } } },
+    { $addFields: { nearRank: { $cond: [{ $lt: ["$nearRank", 0] }, ordered.length, "$nearRank"] } } },
+    { $sort: { nearRank: 1, createdAt: -1, _id: -1 } },
+    { $skip: skip },
+    { $limit: perPage },
+    { $project: { _id: 1 } },
+  ]);
+
+  const found = await Product.find({ _id: { $in: rows.map((r) => r._id) } })
+    .populate("category", "name slug")
+    .populate("seller", "name storeName");
+  const byId = new Map(found.map((p) => [String(p._id), p]));
+  return rows.map((r) => byId.get(String(r._id))).filter(Boolean);
+};
+
+// adds distanceKm, and isNearest when 2 or more stores sell the same product
+const addNearbyInfo = async (products, km, bannedIds) => {
+  const list = products.map((p) => p.toJSON());
+  if (!list.length) return list;
+
+  const names = [...new Set(list.map((p) => p.name.trim()))];
+  const others = await Product.find({
+    isActive: true,
+    stock: { $gt: 0 },
+    seller: { $nin: bannedIds },
+    name: { $in: names.map((n) => new RegExp(`^\\s*${escapeRegex(n)}\\s*$`, "i")) },
+  }).select("name brand seller");
+
+  const groups = new Map(); // same product -> the stores that have it in stock
+  for (const p of others) {
+    const key = sameKey(p);
+    if (!groups.has(key)) groups.set(key, new Set());
+    groups.get(key).add(String(p.seller));
+  }
+
+  return list.map((p) => {
+    const sellerId = String(p.seller?._id || "");
+    const mine = km.get(sellerId);
+    if (mine === undefined) return p;
+    const stores = [...(groups.get(sameKey(p)) || [])];
+    const nearest = Math.min(...stores.map((id) => km.get(id) ?? Infinity));
+    return {
+      ...p,
+      distanceKm: Math.round(mine * 10) / 10,
+      isNearest: stores.length > 1 && stores.includes(sellerId) && mine <= nearest,
+    };
+  });
+};
+
 const getAllProducts = async ({
   search,
   category,
@@ -36,6 +102,8 @@ const getAllProducts = async ({
   sort,
   page,
   limit,
+  lat,
+  lng,
 }) => {
   // clean paging numbers (never trust the query string)
   const pageNo = Math.max(1, parseInt(page, 10) || 1);
@@ -77,15 +145,25 @@ const getAllProducts = async ({
   // _id is added so that products with equal values keep a stable order between pages
   const sortBy = { ...(SORTS[sort] || SORTS.newest), _id: -1 };
 
-  const [products, total] = await Promise.all([
-    Product.find(query)
-      .populate("category", "name slug")
-      .populate("seller", "name storeName")
-      .sort(sortBy)
-      .skip((pageNo - 1) * perPage)
-      .limit(perPage),
+  const buyer = toPoint(lat, lng);
+  const km = buyer ? await storeDistances(buyer) : null;
+  const skip = (pageNo - 1) * perPage;
+
+  // nearest first by default; if the buyer picked a sort (price, rating...) that sort wins
+  const byDistance = km?.size && !SORTS[sort];
+
+  let [products, total] = await Promise.all([
+    byDistance
+      ? findNearestFirst(query, km, skip, perPage)
+      : Product.find(query)
+          .populate("category", "name slug")
+          .populate("seller", "name storeName")
+          .sort(sortBy)
+          .skip(skip)
+          .limit(perPage),
     Product.countDocuments(query),
   ]);
+  if (km?.size) products = await addNearbyInfo(products, km, bannedIds);
 
   const pages = Math.max(1, Math.ceil(total / perPage));
   return { products, total, page: pageNo, pages, hasMore: pageNo < pages };

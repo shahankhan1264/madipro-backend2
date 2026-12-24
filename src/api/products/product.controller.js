@@ -27,7 +27,7 @@ const buildProductData = async (req) => {
 // @route GET /api/products?search=&category=&seller=&minPrice=&maxPrice=&minRating=&inStock=&sort=&page=&limit=   (public)
 const getProducts = async (req, res, next) => {
   try {
-    const { search, category, seller, minPrice, maxPrice, minRating, inStock, sort, page, limit } = req.query;
+    const { search, category, seller, minPrice, maxPrice, minRating, inStock, sort, page, limit, lat, lng } = req.query;
     const result = await productService.getAllProducts({
       search,
       category,
@@ -39,6 +39,8 @@ const getProducts = async (req, res, next) => {
       sort,
       page,
       limit,
+      lat,
+      lng,
     });
     res.status(200).json({ success: true, ...result });
   } catch (error) {
