@@ -24,8 +24,12 @@ const createOrder = async (req, res, next) => {
     if (!Array.isArray(items) || !items.length) {
       return res.status(400).json({ success: false, message: "No items in the order" });
     }
-    if (!name || !/^[0-9+\-\s]{8,15}$/.test(phone) || address.length < 10) {
-      return res.status(400).json({ success: false, message: "Please enter a valid name, phone and full address" });
+    // Indian mobile number: exactly 10 digits, starting with 6, 7, 8 or 9
+    if (!/^[6-9]\d{9}$/.test(phone)) {
+      return res.status(400).json({ success: false, message: "Please enter a valid 10-digit mobile number" });
+    }
+    if (!name || address.length < 10) {
+      return res.status(400).json({ success: false, message: "Please enter a valid name and full address" });
     }
 
     // merge duplicates and clean quantities
